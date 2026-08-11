@@ -92,21 +92,32 @@
   }
   .card h2{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:0 0 10px;}
 
-  .qty-list{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;}
-  .qty-chip{
-    background:var(--card2);border:1px solid var(--line);border-radius:10px;
-    padding:8px 4px 8px 12px;display:flex;align-items:center;gap:6px;
-    font-variant-numeric:tabular-nums;font-weight:600;font-size:15px;
+  .qty-list{display:flex;flex-direction:column;gap:8px;margin-bottom:10px;}
+  .qty-row{
+    background:var(--card2);border:1px solid var(--line);border-radius:12px;
+    padding:10px 8px 10px 14px;display:flex;align-items:center;gap:10px;
+    min-height:48px;
   }
-  .qty-chip input{
-    width:52px;background:transparent;border:none;color:var(--text);
-    font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;
-    text-align:right;
+  .qty-row .rownum{color:var(--muted);font-size:12px;width:20px;flex:none;}
+  .qty-row input{
+    flex:1;background:transparent;border:none;color:var(--text);
+    font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;
+    padding:6px 0;min-width:0;
   }
-  .qty-chip input:focus{outline:none;}
-  .qty-chip.null{border-color:var(--bad);color:var(--bad);}
-  .qty-chip button{
-    background:none;border:none;color:var(--muted);font-size:15px;cursor:pointer;padding:2px 6px;
+  .qty-row input:focus{outline:none;}
+  .qty-row.null{border-color:var(--bad);}
+  .qty-row.null input{color:var(--bad);}
+  .qty-row.excluded{opacity:.45;}
+  .qty-row.excluded input{text-decoration:line-through;}
+  .qty-row .strike-btn{
+    background:none;border:1px solid var(--line);color:var(--muted);
+    width:38px;height:38px;border-radius:9px;font-size:15px;flex:none;
+    display:flex;align-items:center;justify-content:center;
+  }
+  .qty-row.excluded .strike-btn{background:var(--accent-dim);border-color:var(--accent);color:var(--accent);}
+  .qty-row .del-btn{
+    background:none;border:none;color:var(--muted);font-size:17px;
+    width:38px;height:38px;flex:none;
   }
   .qty-add{
     background:none;border:1px dashed var(--line);color:var(--muted);border-radius:10px;
@@ -203,9 +214,9 @@
   <div id="statusArea"></div>
 
   <div class="card" id="resultCard" style="display:none;">
-    <h2>Hasil Scan — Qty (urut dari atas)</h2>
+    <h2>Hasil Scan — Qty (urut dari atas). Tap ✂ buat coret angka yang salah/dobel, tap lagi buat batalin.</h2>
     <div class="qty-list" id="qtyList"></div>
-    <button class="qty-add" id="addQtyBtn">+ tambah angka manual</button>
+    <button class="qty-add" id="addQtyBtn">+ tambah baris manual</button>
     <div class="scan-subtotal">
       <span style="color:var(--muted);font-size:13px;">Subtotal scan ini</span>
       <span class="n" id="scanSubtotal">0</span>
@@ -386,13 +397,16 @@ $("scanBtn").onclick = async () => {
     catch { const m = text.match(/\[[\s\S]*\]/); arr = m ? JSON.parse(m[0]) : null; }
     if (!Array.isArray(arr)) throw new Error("AI tidak mengembalikan daftar angka yang valid. Coba foto ulang lebih jelas.");
 
-    state.qty = arr.map(v => (v === null || v === undefined || isNaN(v)) ? null : Math.round(Number(v)));
+    state.qty = arr.map(v => ({
+      v: (v === null || v === undefined || isNaN(v)) ? null : Math.round(Number(v)),
+      excluded: false
+    }));
     if (state.qty.length === 0) throw new Error("Tidak ada angka Qty yang terbaca. Coba foto ulang, pastikan kolom Qty terlihat jelas.");
 
     renderQtyList();
     $("resultCard").style.display = "block";
     $("statusArea").innerHTML = "";
-    const nulls = state.qty.filter(v=>v===null).length;
+    const nulls = state.qty.filter(x=>x.v===null).length;
     if (nulls > 0) showMsg(`${nulls} angka tidak terbaca jelas — cek dan isi manual di bawah.`, "error");
   } catch (err) {
     $("statusArea").innerHTML = "";
@@ -405,28 +419,37 @@ $("scanBtn").onclick = async () => {
 function renderQtyList(){
   const list = $("qtyList");
   list.innerHTML = "";
-  state.qty.forEach((v, i) => {
-    const chip = document.createElement("div");
-    chip.className = "qty-chip" + (v === null ? " null" : "");
-    chip.innerHTML = `
-      <span style="color:var(--muted);font-size:11px;">${i+1}</span>
-      <input type="number" inputmode="numeric" value="${v === null ? '' : v}" placeholder="?" data-idx="${i}">
-      <button data-del="${i}">✕</button>
+  state.qty.forEach((item, i) => {
+    const row = document.createElement("div");
+    row.className = "qty-row" + (item.v === null ? " null" : "") + (item.excluded ? " excluded" : "");
+    row.innerHTML = `
+      <span class="rownum">${i+1}</span>
+      <input type="number" inputmode="numeric" value="${item.v === null ? '' : item.v}" placeholder="?" data-idx="${i}">
+      <button class="strike-btn" data-strike="${i}" title="Coret / batalin coret">✂</button>
+      <button class="del-btn" data-del="${i}" title="Hapus permanen">✕</button>
     `;
-    list.appendChild(chip);
+    list.appendChild(row);
   });
   list.querySelectorAll("input").forEach(inp => {
     inp.oninput = () => {
       const i = parseInt(inp.dataset.idx, 10);
       const v = inp.value.trim();
-      state.qty[i] = v === "" ? null : parseInt(v, 10);
-      inp.closest(".qty-chip").classList.toggle("null", state.qty[i] === null);
+      state.qty[i].v = v === "" ? null : parseInt(v, 10);
+      inp.closest(".qty-row").classList.toggle("null", state.qty[i].v === null);
       updateSubtotal();
+    };
+  });
+  list.querySelectorAll("[data-strike]").forEach(btn => {
+    btn.onclick = () => {
+      const i = parseInt(btn.dataset.strike, 10);
+      state.qty[i].excluded = !state.qty[i].excluded;
+      renderQtyList();
     };
   });
   list.querySelectorAll("[data-del]").forEach(btn => {
     btn.onclick = () => {
       const i = parseInt(btn.dataset.del, 10);
+      if (!confirm(`Hapus baris #${i+1} (${state.qty[i].v ?? '?'}) permanen? Kalau cuma mau dikecualikan dari total, pakai tombol ✂ coret aja.`)) return;
       state.qty.splice(i, 1);
       renderQtyList();
     };
@@ -435,12 +458,12 @@ function renderQtyList(){
 }
 
 $("addQtyBtn").onclick = () => {
-  state.qty.push(0);
+  state.qty.push({ v: 0, excluded: false });
   renderQtyList();
 };
 
 function updateSubtotal(){
-  const sum = state.qty.reduce((a,b) => a + (b || 0), 0);
+  const sum = state.qty.reduce((a, item) => a + (item.excluded ? 0 : (item.v || 0)), 0);
   $("scanSubtotal").textContent = sum.toLocaleString("id-ID");
 }
 
@@ -452,11 +475,11 @@ $("discardBtn").onclick = () => {
 };
 
 $("commitBtn").onclick = () => {
-  const sum = state.qty.reduce((a,b) => a + (b || 0), 0);
+  const sum = state.qty.reduce((a, item) => a + (item.excluded ? 0 : (item.v || 0)), 0);
   const total = getTotal() + sum;
   setTotal(total);
   const hist = getHistory();
-  hist.unshift({ time: new Date().toISOString(), qty: state.qty.slice(), sum });
+  hist.unshift({ time: new Date().toISOString(), qty: state.qty.filter(x=>!x.excluded).map(x=>x.v), sum });
   setHistory(hist);
   renderTotal();
   showMsg(`+${sum} ditambahkan ke total.`, "info");
