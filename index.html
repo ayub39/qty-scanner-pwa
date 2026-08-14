@@ -275,11 +275,17 @@ const DEFAULT_MODEL = "gemini-3.1-flash-lite";
 const getModel = () => localStorage.getItem(LS_MODEL) || DEFAULT_MODEL;
 
 const PROMPT = `Kamu membaca foto tabel tulisan tangan dari buku produksi pabrik garmen (bahasa Indonesia/Inggris campur).
-Tabel punya beberapa kolom, salah satunya berjudul "Qty" (kadang ditulis "Qty" atau "aty" karena tulisan tangan, tapi maksudnya kolom jumlah/quantity).
-Tugasmu HANYA membaca kolom "Qty" tersebut, baris demi baris, dari ATAS ke BAWAH, sesuai urutan baris di tabel.
-Abaikan semua kolom lain (Style, Size, kode angka di pinggir kiri, angka desimal seperti "01.55", dll).
-Kembalikan HANYA sebuah JSON array of integers, satu angka per baris kolom Qty, urut dari atas ke bawah.
-Jika satu baris kosong atau tidak ada isi kolom Qty, lewati baris itu (jangan diisi 0).
+
+Tabel punya beberapa kolom dengan judul header berbeda-beda, contoh: "Style", "Size", "No", "No. Qty", "Qty", "Cetak", dll.
+
+ATURAN PENTING - baca judul header dulu sebelum ambil angka:
+- HANYA ambil angka dari kolom yang judul headernya mengandung kata "qty" TANPA embel-embel lain di depannya (besar-kecil huruf bebas: "Qty", "QTY", "qty", "QTy", "Qty" semua dianggap SAMA - itu tetap kolom Qty yang wajib dihitung) ATAU kolom "Cetak" (print). Kedua kolom ini boleh digabung urut sesuai posisi barisnya (kalau cuma ada satu dari keduanya di gambar, pakai yang ada).
+- JANGAN ambil angka dari kolom yang judulnya ada tambahan kata SEBELUM "qty", seperti "No", "No.", "No Qty", "No. Qty", atau kolom nomor urut/index apapun - itu BUKAN kolom Qty walaupun ada kata "qty" di judulnya, itu cuma nomor urut baris.
+- Abaikan juga semua kolom lain: Style, Size, kode angka desimal di pinggir kiri (misal "01.55"), dll.
+
+Baca baris demi baris dari ATAS ke BAWAH sesuai urutan baris di tabel, hanya dari kolom "Qty" atau "Cetak" yang benar.
+Kembalikan HANYA sebuah JSON array of integers, satu angka per baris, urut dari atas ke bawah.
+Jika satu baris kosong atau tidak ada isi kolom Qty/Cetak, lewati baris itu (jangan diisi 0).
 Jika angka tidak terbaca jelas, isi null di posisi itu.
 Jangan tambahkan teks lain, hanya array JSON. Contoh output: [43,43,43,20,43]`;
 
