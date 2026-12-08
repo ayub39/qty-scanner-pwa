@@ -239,14 +239,7 @@
     </p>
     <input type="password" id="apiKeyInput" placeholder="AIzaSy...">
 
-    <p style="margin-top:2px;">Model AI. Kalau kena error kuota, coba ganti ke model lain di bawah.</p>
-    <select id="modelInput" style="width:100%;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:11px 12px;color:var(--text);font-size:14px;margin-bottom:10px;">
-      <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (terbaru, rekomendasi)</option>
-      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
-      <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-      <option value="gemini-flash-latest">gemini-flash-latest</option>
-      <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-    </select>
+    <p style="margin-top:2px;">Model AI dipilih otomatis: <b>gemini-flash-latest</b>. Nilai model lama yang tersimpan akan diperbarui otomatis.</p>
 
     <div class="dlg-actions">
       <button class="btn btn-ghost" id="closeSettings">Tutup</button>
@@ -265,14 +258,15 @@
   </div>
 </dialog>
 
+<script src="gemini-client.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const LS_KEY_API = "qs_api_key";
 const LS_TOTAL = "qs_total";
 const LS_HISTORY = "qs_history";
 const LS_MODEL = "qs_model";
-const DEFAULT_MODEL = "gemini-3.1-flash-lite";
-const getModel = () => localStorage.getItem(LS_MODEL) || DEFAULT_MODEL;
+const DEFAULT_MODEL = GeminiClient.MODEL;
+const getModel = () => GeminiClient.normalizeStoredModel(localStorage, LS_MODEL);
 
 const PROMPT = `Kamu membaca foto tabel tulisan tangan dari buku produksi pabrik garmen (bahasa Indonesia/Inggris campur).
 
@@ -361,50 +355,19 @@ $("scanBtn").onclick = async () => {
   $("statusArea").innerHTML = `<div class="status"><span class="spinner"></span> Membaca kolom Qty dengan AI...</div>`;
 
   try {
-    const model = getModel();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-    const body = {
-      contents: [{
-        parts: [
-          { text: PROMPT },
-          { inline_data: { mime_type: state.mime, data: state.base64 } }
-        ]
-      }],
-      generationConfig: { temperature: 0, response_mime_type: "application/json" }
-    };
-
-    async function callOnce(){
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      });
-      const data = await res.json();
-      return { ok: res.ok, status: res.status, data };
-    }
-
-    let { ok, status, data } = await callOnce();
-    if (!ok && status === 429) {
-      // Kena rate limit - tunggu sebentar lalu coba sekali lagi
-      $("statusArea").innerHTML = `<div class="status"><span class="spinner"></span> Kena limit, coba lagi dalam 15 detik...</div>`;
-      await new Promise(r => setTimeout(r, 15000));
-      ({ ok, status, data } = await callOnce());
-    }
-    if (!ok) {
-      const errMsg = data?.error?.message || `HTTP ${status}`;
-      const hint = status === 429
-        ? " — Kuota gratis model ini habis. Ganti model di ⚙ Pengaturan (coba gemini-3.1-flash-lite), atau tunggu reset besok."
-        : "";
-      throw new Error(errMsg + hint);
-    }
-    const text = data?.candidates?.[0]?.content?.parts?.map(p=>p.text||"").join("") || "";
-    let arr;
-    try { arr = JSON.parse(text); }
-    catch { const m = text.match(/\[[\s\S]*\]/); arr = m ? JSON.parse(m[0]) : null; }
-    if (!Array.isArray(arr)) throw new Error("AI tidak mengembalikan daftar angka yang valid. Coba foto ulang lebih jelas.");
+    const arr = await GeminiClient.generateContent({
+      apiKey,
+      model: getModel(),
+      prompt: PROMPT,
+      mime: state.mime,
+      base64: state.base64,
+      onRetry: () => {
+        $("statusArea").innerHTML = `<div class="status"><span class="spinner"></span> Kena limit, coba lagi dalam 15 detik...</div>`;
+      }
+    });
 
     state.qty = arr.map(v => ({
-      v: (v === null || v === undefined || isNaN(v)) ? null : Math.round(Number(v)),
+      v,
       excluded: false
     }));
     if (state.qty.length === 0) throw new Error("Tidak ada angka Qty yang terbaca. Coba foto ulang, pastikan kolom Qty terlihat jelas.");
@@ -416,11 +379,38 @@ $("scanBtn").onclick = async () => {
     if (nulls > 0) showMsg(`${nulls} angka tidak terbaca jelas — cek dan isi manual di bawah.`, "error");
   } catch (err) {
     $("statusArea").innerHTML = "";
-    showMsg("Gagal scan: " + err.message, "error");
+    showMsg("Gagal scan: " + formatScanError(err), "error");
   } finally {
     $("scanBtn").disabled = false;
   }
 };
+
+function formatScanError(err){
+  const detail = err?.message ? ` (${err.message})` : "";
+  if (err?.name !== "GeminiClientError") return err?.message || "Terjadi kesalahan tidak dikenal.";
+  if (err.code === "QUOTA_EXHAUSTED") {
+    return "Kuota Gemini Flash sedang habis setelah dicoba ulang sekali. Tunggu reset kuota, lalu coba lagi." + detail;
+  }
+  if (err.status === 400) {
+    return "Permintaan ke Gemini tidak valid. Coba ambil foto ulang atau periksa ukuran gambar." + detail;
+  }
+  if (err.status === 401 || err.status === 403) {
+    return "API key Gemini ditolak. Periksa lagi key di pengaturan." + detail;
+  }
+  if (err.code === "MALFORMED_HTTP_JSON") {
+    return "Respons Gemini tidak berupa JSON yang valid. Coba lagi beberapa saat." + detail;
+  }
+  if (err.code === "MISSING_CANDIDATE_TEXT") {
+    return "Gemini tidak mengirim teks hasil scan. Coba foto ulang lebih jelas.";
+  }
+  if (err.code === "MALFORMED_CANDIDATE_JSON") {
+    return "Hasil Gemini bukan JSON yang valid. Coba foto ulang lebih jelas.";
+  }
+  if (err.code === "INVALID_QUANTITY_ARRAY") {
+    return "AI tidak mengembalikan daftar angka Qty yang valid. Coba foto ulang lebih jelas." + detail;
+  }
+  return err.message || "Terjadi kesalahan Gemini.";
+}
 
 function renderQtyList(){
   const list = $("qtyList");
@@ -533,7 +523,7 @@ $("closeHistory").onclick = () => $("historyDlg").close();
 // ---------- settings ----------
 function openSettings(){
   $("apiKeyInput").value = localStorage.getItem(LS_KEY_API) || "";
-  $("modelInput").value = getModel();
+  getModel();
   $("settingsDlg").showModal();
 }
 $("settingsBtn").onclick = openSettings;
@@ -542,12 +532,13 @@ $("saveSettings").onclick = () => {
   const v = $("apiKeyInput").value.trim();
   if (v) localStorage.setItem(LS_KEY_API, v);
   else localStorage.removeItem(LS_KEY_API);
-  localStorage.setItem(LS_MODEL, $("modelInput").value);
+  getModel();
   $("settingsDlg").close();
   clearMsg();
 };
 
 // ---------- init ----------
+getModel();
 renderTotal();
 if (!localStorage.getItem(LS_KEY_API)) {
   showMsg('Isi API key Gemini gratis dulu lewat tombol ⚙ di kanan atas.', "info");
