@@ -1,7 +1,8 @@
-const CACHE = "qty-scanner-v2";
+const CACHE = "qty-scanner-v3";
 const ASSETS = [
   "./",
   "./index.html",
+  "./gemini-client.js",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
