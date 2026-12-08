@@ -240,13 +240,7 @@
     <input type="password" id="apiKeyInput" placeholder="AIzaSy...">
 
     <p style="margin-top:2px;">Model AI. Kalau kena error kuota, coba ganti ke model lain di bawah.</p>
-    <select id="modelInput" style="width:100%;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:11px 12px;color:var(--text);font-size:14px;margin-bottom:10px;">
-      <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (terbaru, rekomendasi)</option>
-      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
-      <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-      <option value="gemini-flash-latest">gemini-flash-latest</option>
-      <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-    </select>
+    <select id="modelInput" style="width:100%;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:11px 12px;color:var(--text);font-size:14px;margin-bottom:10px;"></select>
 
     <div class="dlg-actions">
       <button class="btn btn-ghost" id="closeSettings">Tutup</button>
@@ -265,14 +259,29 @@
   </div>
 </dialog>
 
+<script src="gemini-config.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const LS_KEY_API = "qs_api_key";
 const LS_TOTAL = "qs_total";
 const LS_HISTORY = "qs_history";
 const LS_MODEL = "qs_model";
-const DEFAULT_MODEL = "gemini-3.1-flash-lite";
-const getModel = () => localStorage.getItem(LS_MODEL) || DEFAULT_MODEL;
+const GeminiModels = window.GeminiConfig;
+const DEFAULT_MODEL = GeminiModels.DEFAULT_MODEL;
+
+function getModelResolution(){
+  const resolved = GeminiModels.resolveModel(localStorage.getItem(LS_MODEL));
+  if (resolved.migrated) localStorage.setItem(LS_MODEL, resolved.model);
+  return resolved;
+}
+const getModel = () => getModelResolution().model;
+
+function renderModelOptions(){
+  const select = $("modelInput");
+  select.innerHTML = GeminiModels.modelOptions.map((option) =>
+    `<option value="${option.id}">${option.label}</option>`
+  ).join("");
+}
 
 const PROMPT = `Kamu membaca foto tabel tulisan tangan dari buku produksi pabrik garmen (bahasa Indonesia/Inggris campur).
 
@@ -361,8 +370,6 @@ $("scanBtn").onclick = async () => {
   $("statusArea").innerHTML = `<div class="status"><span class="spinner"></span> Membaca kolom Qty dengan AI...</div>`;
 
   try {
-    const model = getModel();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     const body = {
       contents: [{
         parts: [
@@ -373,7 +380,8 @@ $("scanBtn").onclick = async () => {
       generationConfig: { temperature: 0, response_mime_type: "application/json" }
     };
 
-    async function callOnce(){
+    async function callGemini(model){
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -383,17 +391,34 @@ $("scanBtn").onclick = async () => {
       return { ok: res.ok, status: res.status, data };
     }
 
-    let { ok, status, data } = await callOnce();
-    if (!ok && status === 429) {
-      // Kena rate limit - tunggu sebentar lalu coba sekali lagi
-      $("statusArea").innerHTML = `<div class="status"><span class="spinner"></span> Kena limit, coba lagi dalam 15 detik...</div>`;
-      await new Promise(r => setTimeout(r, 15000));
-      ({ ok, status, data } = await callOnce());
+    async function callModelWithRateLimitRetry(model){
+      let response = await callGemini(model);
+      if (!response.ok && response.status === 429) {
+        // Kena rate limit - tunggu sebentar lalu coba sekali lagi pada model yang sama.
+        $("statusArea").innerHTML = `<div class="status"><span class="spinner"></span> Kena limit, coba lagi dalam 15 detik...</div>`;
+        await new Promise(r => setTimeout(r, 15000));
+        response = await callGemini(model);
+      }
+      return response;
     }
+
+    let model = getModel();
+    let fallbackTried = false;
+    let response = await callModelWithRateLimitRetry(model);
+
+    if (!response.ok && GeminiModels.isModelUnavailableError(response) && GeminiModels.shouldFallbackToDefault(model, fallbackTried)) {
+      fallbackTried = true;
+      model = DEFAULT_MODEL;
+      localStorage.setItem(LS_MODEL, model);
+      $("statusArea").innerHTML = `<div class="status"><span class="spinner"></span> Model pilihan tidak tersedia, mencoba ${model}...</div>`;
+      response = await callModelWithRateLimitRetry(model);
+    }
+
+    const { ok, status, data } = response;
     if (!ok) {
       const errMsg = data?.error?.message || `HTTP ${status}`;
       const hint = status === 429
-        ? " — Kuota gratis model ini habis. Ganti model di ⚙ Pengaturan (coba gemini-3.1-flash-lite), atau tunggu reset besok."
+        ? " — Kuota gratis model ini habis. Ganti model di ⚙ Pengaturan (coba gemini-2.5-flash atau tunggu reset besok)."
         : "";
       throw new Error(errMsg + hint);
     }
@@ -532,6 +557,7 @@ $("closeHistory").onclick = () => $("historyDlg").close();
 
 // ---------- settings ----------
 function openSettings(){
+  renderModelOptions();
   $("apiKeyInput").value = localStorage.getItem(LS_KEY_API) || "";
   $("modelInput").value = getModel();
   $("settingsDlg").showModal();
@@ -542,12 +568,14 @@ $("saveSettings").onclick = () => {
   const v = $("apiKeyInput").value.trim();
   if (v) localStorage.setItem(LS_KEY_API, v);
   else localStorage.removeItem(LS_KEY_API);
-  localStorage.setItem(LS_MODEL, $("modelInput").value);
+  localStorage.setItem(LS_MODEL, GeminiModels.resolveModel($("modelInput").value).model);
   $("settingsDlg").close();
   clearMsg();
 };
 
 // ---------- init ----------
+renderModelOptions();
+getModelResolution();
 renderTotal();
 if (!localStorage.getItem(LS_KEY_API)) {
   showMsg('Isi API key Gemini gratis dulu lewat tombol ⚙ di kanan atas.', "info");
